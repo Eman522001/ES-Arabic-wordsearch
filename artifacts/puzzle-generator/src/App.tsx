@@ -150,7 +150,11 @@ function App() {
     const start = cellFromPoint(event.clientX, event.clientY);
     if (!start) return;
     event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // بعض المتصفحات المدمجة بترفض الـ pointer capture، والتظليل بيكمل عادي من غيره
+    }
     const colorIndex = highlightColorCursorRef.current % PLAY_HIGHLIGHT_COLORS.length;
     dragRef.current = { anchor: start, colorIndex };
     setLive({ colorIndex, cells: [`${start[0]}-${start[1]}`] });
