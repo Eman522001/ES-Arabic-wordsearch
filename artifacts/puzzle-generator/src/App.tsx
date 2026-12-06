@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent } from "react";
+import { useRef, useState, type ChangeEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { generatePuzzle, toArabicNumeral, type PuzzleState } from "@/lib/puzzle-engine";
 import { exportPng, exportPdf, HIGHLIGHT_COLORS } from "@/lib/export-canvas";
 import { exportBookAdults, exportBookKids } from "@/lib/export-book";
@@ -18,7 +18,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { FileDown, ImageDown, ArrowRight, Grid3X3, BookOpen, KeyRound, BookOpenCheck, BookMarked, ImagePlus, X } from "lucide-react";
+import { FileDown, ImageDown, ArrowRight, Grid3X3, BookOpen, KeyRound, BookOpenCheck, BookMarked, ImagePlus, X, Undo2, Eraser } from "lucide-react";
 import { Toaster } from "@/components/ui/toaster";
 
 function buildCellColorMap(puzzle: PuzzleState): Map<string, string> {
@@ -31,6 +31,60 @@ function buildCellColorMap(puzzle: PuzzleState): Map<string, string> {
     }
   });
   return map;
+}
+
+type PlayHighlightColor = { fill: string; ring: string };
+
+// ألوان التظليل اليدوي على الشاشة (غير ألوان الحل المطبوعة)
+const PLAY_HIGHLIGHT_COLORS: PlayHighlightColor[] = [
+  { fill: "rgba(255,214,10,0.55)", ring: "rgba(217,160,6,0.95)" },
+  { fill: "rgba(74,222,128,0.50)", ring: "rgba(22,163,74,0.95)" },
+  { fill: "rgba(96,165,250,0.50)", ring: "rgba(37,99,235,0.95)" },
+  { fill: "rgba(244,114,182,0.45)", ring: "rgba(219,39,119,0.95)" },
+  { fill: "rgba(251,146,60,0.50)", ring: "rgba(234,88,12,0.95)" },
+  { fill: "rgba(167,139,250,0.45)", ring: "rgba(124,58,237,0.95)" },
+];
+
+// خط مستقيم من أول حرف لآخر حرف: أفقي أو رأسي أو قطري، زي ألعاب كلمة السر على الموبايل
+function buildStraightPath(
+  anchor: [number, number],
+  target: [number, number],
+  size: number,
+): string[] {
+  const [anchorRow, anchorCol] = anchor;
+  const deltaRow = target[0] - anchorRow;
+  const deltaCol = target[1] - anchorCol;
+  const absRow = Math.abs(deltaRow);
+  const absCol = Math.abs(deltaCol);
+
+  let stepRow = 0;
+  let stepCol = 0;
+  let steps = 0;
+
+  if (absRow === 0 && absCol === 0) {
+    return [`${anchorRow}-${anchorCol}`];
+  }
+
+  if (absRow === absCol) {
+    stepRow = Math.sign(deltaRow);
+    stepCol = Math.sign(deltaCol);
+    steps = absRow;
+  } else if (absRow > absCol) {
+    stepRow = Math.sign(deltaRow);
+    steps = absRow;
+  } else {
+    stepCol = Math.sign(deltaCol);
+    steps = absCol;
+  }
+
+  const cells: string[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const row = anchorRow + stepRow * i;
+    const col = anchorCol + stepCol * i;
+    if (row < 0 || row >= size || col < 0 || col >= size) break;
+    cells.push(`${row}-${col}`);
+  }
+  return cells;
 }
 
 function App() {
@@ -61,6 +115,77 @@ function App() {
     puzzle: null,
     showSolution: false,
   });
+
+  // التظليل اليدوي (وضع اللعب): خطوط تفضل ظاهرة بعد رفع الإصبع
+  const [highlightStrokes, setHighlightStrokes] = useState<{ id: number; colorIndex: number; cells: string[] }[]>([]);
+  const [liveStroke, setLiveStroke] = useState<{ colorIndex: number; cells: string[] } | null>(null);
+  const dragRef = useRef<{ anchor: [number, number]; colorIndex: number } | null>(null);
+  const liveStrokeRef = useRef<{ colorIndex: number; cells: string[] } | null>(null);
+  const highlightColorCursorRef = useRef(0);
+
+  const setLive = (next: { colorIndex: number; cells: string[] } | null) => {
+    liveStrokeRef.current = next;
+    setLiveStroke(next);
+  };
+
+  const resetHighlights = () => {
+    dragRef.current = null;
+    highlightColorCursorRef.current = 0;
+    setLive(null);
+    setHighlightStrokes([]);
+  };
+
+  const cellFromPoint = (x: number, y: number): [number, number] | null => {
+    const element = document.elementFromPoint(x, y) as HTMLElement | null;
+    const cellElement = element?.closest?.("[data-cell]") as HTMLElement | null;
+    const raw = cellElement?.dataset.cell;
+    if (!raw) return null;
+    const [row, col] = raw.split("-").map(Number);
+    if (Number.isNaN(row) || Number.isNaN(col)) return null;
+    return [row, col];
+  };
+
+  const handleGridPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    const start = cellFromPoint(event.clientX, event.clientY);
+    if (!start) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const colorIndex = highlightColorCursorRef.current % PLAY_HIGHLIGHT_COLORS.length;
+    dragRef.current = { anchor: start, colorIndex };
+    setLive({ colorIndex, cells: [`${start[0]}-${start[1]}`] });
+  };
+
+  const handleGridPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const target = cellFromPoint(event.clientX, event.clientY);
+    if (!target) return;
+    event.preventDefault();
+    setLive({
+      colorIndex: drag.colorIndex,
+      cells: buildStraightPath(drag.anchor, target, gameState.puzzle!.size),
+    });
+  };
+
+  const handleGridPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    event.preventDefault();
+    dragRef.current = null;
+    const live = liveStrokeRef.current;
+    setLive(null);
+    if (!live || live.cells.length < 2) return;
+    highlightColorCursorRef.current += 1;
+    setHighlightStrokes(prev => [...prev, { id: Date.now() + Math.random(), colorIndex: drag.colorIndex, cells: live.cells }]);
+  };
+
+  const handleUndoHighlight = () => setHighlightStrokes(prev => prev.slice(0, -1));
+
+  const handleClearHighlights = () => {
+    setHighlightStrokes([]);
+    setLive(null);
+  };
 
   // State for kids color picker dialog
   const [kidsColorDialog, setKidsColorDialog] = useState(false);
@@ -116,10 +241,12 @@ function App() {
       return;
     }
     const puzzle = generatePuzzle(size, wordsList, secretWord.trim());
+    resetHighlights();
     setGameState(prev => ({ ...prev, puzzle, showSolution: false }));
   };
 
   const handleBack = () => {
+    resetHighlights();
     setGameState(prev => ({ ...prev, puzzle: null }));
   };
 
@@ -130,31 +257,63 @@ function App() {
     const puzzle = gameState.puzzle!;
     const cellColors = buildCellColorMap(puzzle);
 
+    const manualColorByCell = new Map<string, number>();
+    highlightStrokes.forEach(stroke => {
+      stroke.cells.forEach(key => manualColorByCell.set(key, stroke.colorIndex));
+    });
+    if (liveStroke) {
+      liveStroke.cells.forEach(key => manualColorByCell.set(key, liveStroke.colorIndex));
+    }
+
     return (
       <div
         className="grid gap-1 mb-6 select-none"
-        style={{ gridTemplateColumns: `repeat(${puzzle.size}, minmax(0, 1fr))` }}
+        style={{
+          gridTemplateColumns: `repeat(${puzzle.size}, minmax(0, 1fr))`,
+          touchAction: "none",
+          WebkitUserSelect: "none",
+          userSelect: "none",
+        }}
+        onPointerDown={handleGridPointerDown}
+        onPointerMove={handleGridPointerMove}
+        onPointerUp={handleGridPointerUp}
+        onPointerCancel={handleGridPointerUp}
+        onContextMenu={event => event.preventDefault()}
+        data-testid="puzzle-grid"
       >
         {puzzle.grid.map((row, r) =>
           row.map((cell, c) => {
             const key = `${r}-${c}`;
             const highlightColor = gameState.showSolution ? cellColors.get(key) : undefined;
             const isSecret = gameState.showSolution && isSecretPos(r, c);
+            const manualIndex = manualColorByCell.get(key);
+            const manual = manualIndex === undefined
+              ? undefined
+              : PLAY_HIGHLIGHT_COLORS[manualIndex % PLAY_HIGHLIGHT_COLORS.length];
+
+            const backgroundColor = manual
+              ? highlightColor && !isSecret
+                ? highlightColor
+                : manual.fill
+              : isSecret
+              ? "rgba(180,180,180,0.55)"
+              : highlightColor ?? undefined;
+
+            const boxShadow = [
+              manual ? `inset 0 0 0 2px ${manual.ring}` : null,
+              highlightColor && !isSecret && !manual
+                ? `inset 0 0 0 2px ${highlightColor.replace(/[\d.]+\)$/, "0.8)")}`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(", ");
 
             return (
               <div
                 key={key}
-                className="aspect-square flex items-center justify-center text-xl font-bold rounded-md border border-border/60 transition-all duration-200"
-                style={{
-                  backgroundColor: isSecret
-                    ? "rgba(180,180,180,0.55)"
-                    : highlightColor
-                    ? highlightColor
-                    : undefined,
-                  boxShadow: highlightColor && !isSecret
-                    ? `inset 0 0 0 2px ${highlightColor.replace(/[\d.]+\)$/, "0.8)")}`
-                    : undefined,
-                }}
+                data-cell={key}
+                className="aspect-square flex items-center justify-center text-xl font-bold rounded-md border border-border/60 transition-[background-color,box-shadow] duration-150"
+                style={{ backgroundColor, boxShadow: boxShadow || undefined, cursor: "crosshair" }}
                 data-testid={`cell-${r}-${c}`}
               >
                 <span style={{ textDecoration: isSecret ? "line-through" : "none", textDecorationThickness: "1.5px", textDecorationColor: "#64748b" }}>
@@ -422,6 +581,37 @@ function App() {
 
             <div className="border-2 border-border rounded-2xl overflow-hidden bg-white shadow-lg">
               {renderPrintableView()}
+            </div>
+
+            {/* ── Manual highlighting (play mode) ── */}
+            <div className="rounded-xl border border-border bg-card p-4 space-y-3">
+              <p className="text-sm text-muted-foreground text-center">
+                اسحب بإصبعك أو بالماوس من أول حرف لآخر حرف في الكلمة، والحروف هتتظلل كخط واحد وتفضل مظللة بعد ما ترفع إصبعك.
+              </p>
+              <div className="flex flex-wrap justify-center gap-3">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="gap-2 font-semibold"
+                  onClick={handleUndoHighlight}
+                  disabled={highlightStrokes.length === 0}
+                  data-testid="button-undo-highlight"
+                >
+                  <Undo2 className="w-4 h-4" />
+                  تراجع عن آخر تظليل
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="gap-2 font-semibold"
+                  onClick={handleClearHighlights}
+                  disabled={highlightStrokes.length === 0}
+                  data-testid="button-clear-highlight"
+                >
+                  <Eraser className="w-4 h-4" />
+                  مسح التظليل
+                </Button>
+              </div>
             </div>
 
             {/* ── Default design buttons ── */}
