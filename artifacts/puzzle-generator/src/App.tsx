@@ -18,7 +18,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { FileDown, ImageDown, ArrowRight, Grid3X3, BookOpen, KeyRound, BookOpenCheck, BookMarked, ImagePlus, X, Undo2, Eraser } from "lucide-react";
+import { FileDown, ImageDown, ArrowRight, Grid3X3, BookOpen, KeyRound, BookOpenCheck, BookMarked, ImagePlus, X, Undo2, Eraser, CheckCircle2 } from "lucide-react";
 import { Toaster } from "@/components/ui/toaster";
 
 function buildCellColorMap(puzzle: PuzzleState): Map<string, string> {
@@ -44,6 +44,41 @@ const PLAY_HIGHLIGHT_COLORS: PlayHighlightColor[] = [
   { fill: "rgba(251,146,60,0.50)", ring: "rgba(234,88,12,0.95)" },
   { fill: "rgba(167,139,250,0.45)", ring: "rgba(124,58,237,0.95)" },
 ];
+
+// تظليل محايد للخط الغلط: بيبان لحظة ويتشال لوحده، ومايتحسبش كلمة صح
+const WRONG_HIGHLIGHT: PlayHighlightColor = {
+  fill: "rgba(148,163,184,0.35)",
+  ring: "rgba(100,116,139,0.85)",
+};
+
+type HighlightStroke = {
+  id: number;
+  colorIndex: number;
+  cells: string[];
+  word: string | null;
+  wrong: boolean;
+};
+
+function lettersInCells(puzzle: PuzzleState, cells: string[]): string {
+  return cells
+    .map(key => {
+      const [row, col] = key.split("-").map(Number);
+      return puzzle.grid[row]?.[col] ?? "";
+    })
+    .join("");
+}
+
+// الكلمة ممكن تتظلل من أولها لآخرها أو بالعكس، وكل الاتجاهات بتتقرأ بنفس الترتيب
+function matchWordInStroke(puzzle: PuzzleState, cells: string[]): string | null {
+  const letters = lettersInCells(puzzle, cells);
+  const backwards = Array.from(letters).reverse().join("");
+  for (const word of puzzle.usedWords) {
+    const clean = word.replace(/\s/g, "");
+    if (!clean) continue;
+    if (clean === letters || clean === backwards) return word;
+  }
+  return null;
+}
 
 // خط مستقيم من أول حرف لآخر حرف: أفقي أو رأسي أو قطري، زي ألعاب كلمة السر على الموبايل
 function buildStraightPath(
@@ -117,7 +152,9 @@ function App() {
   });
 
   // التظليل اليدوي (وضع اللعب): خطوط تفضل ظاهرة بعد رفع الإصبع
-  const [highlightStrokes, setHighlightStrokes] = useState<{ id: number; colorIndex: number; cells: string[] }[]>([]);
+  const [highlightStrokes, setHighlightStrokes] = useState<HighlightStroke[]>([]);
+  // الكلمات اللي اللاعب ظللها صح (بتتاخد من الخطوط الموجودة، فتراجع أو مسح بيرجعها)
+  const [foundWords, setFoundWords] = useState<string[]>([]);
   const [liveStroke, setLiveStroke] = useState<{ colorIndex: number; cells: string[] } | null>(null);
   const dragRef = useRef<{ anchor: [number, number]; colorIndex: number } | null>(null);
   const liveStrokeRef = useRef<{ colorIndex: number; cells: string[] } | null>(null);
@@ -133,6 +170,7 @@ function App() {
     highlightColorCursorRef.current = 0;
     setLive(null);
     setHighlightStrokes([]);
+    setFoundWords([]);
   };
 
   const cellFromPoint = (x: number, y: number): [number, number] | null => {
@@ -180,15 +218,40 @@ function App() {
     const live = liveStrokeRef.current;
     setLive(null);
     if (!live || live.cells.length < 2) return;
+
+    const puzzle = gameState.puzzle!;
+    const matchedWord = matchWordInStroke(puzzle, live.cells);
+
+    if (!matchedWord) {
+      // خط غلط: لون محايد بيتشال بعد لحظة، ومابيتشطبش أي كلمة
+      const id = Date.now() + Math.random();
+      setHighlightStrokes(prev => [...prev, { id, colorIndex: 0, cells: live.cells, word: null, wrong: true }]);
+      window.setTimeout(() => {
+        setHighlightStrokes(prev => prev.filter(stroke => stroke.id !== id));
+      }, 700);
+      return;
+    }
+
     highlightColorCursorRef.current += 1;
-    setHighlightStrokes(prev => [...prev, { id: Date.now() + Math.random(), colorIndex: drag.colorIndex, cells: live.cells }]);
+    const id = Date.now() + Math.random();
+    setHighlightStrokes(prev => [...prev, { id, colorIndex: drag.colorIndex, cells: live.cells, word: matchedWord, wrong: false }]);
+    setFoundWords(prev => (prev.includes(matchedWord) ? prev : [...prev, matchedWord]));
   };
 
-  const handleUndoHighlight = () => setHighlightStrokes(prev => prev.slice(0, -1));
+  const syncFoundWords = (strokes: HighlightStroke[]) => {
+    setFoundWords(Array.from(new Set(strokes.map(stroke => stroke.word).filter((word): word is string => Boolean(word)))));
+  };
+
+  const handleUndoHighlight = () => {
+    const remaining = highlightStrokes.slice(0, -1);
+    setHighlightStrokes(remaining);
+    syncFoundWords(remaining);
+  };
 
   const handleClearHighlights = () => {
     setHighlightStrokes([]);
     setLive(null);
+    setFoundWords([]);
   };
 
   // State for kids color picker dialog
@@ -261,12 +324,12 @@ function App() {
     const puzzle = gameState.puzzle!;
     const cellColors = buildCellColorMap(puzzle);
 
-    const manualColorByCell = new Map<string, number>();
+    const manualByCell = new Map<string, { colorIndex: number; wrong: boolean }>();
     highlightStrokes.forEach(stroke => {
-      stroke.cells.forEach(key => manualColorByCell.set(key, stroke.colorIndex));
+      stroke.cells.forEach(key => manualByCell.set(key, { colorIndex: stroke.colorIndex, wrong: stroke.wrong }));
     });
     if (liveStroke) {
-      liveStroke.cells.forEach(key => manualColorByCell.set(key, liveStroke.colorIndex));
+      liveStroke.cells.forEach(key => manualByCell.set(key, { colorIndex: liveStroke.colorIndex, wrong: false }));
     }
 
     return (
@@ -290,10 +353,12 @@ function App() {
             const key = `${r}-${c}`;
             const highlightColor = gameState.showSolution ? cellColors.get(key) : undefined;
             const isSecret = gameState.showSolution && isSecretPos(r, c);
-            const manualIndex = manualColorByCell.get(key);
-            const manual = manualIndex === undefined
+            const manualEntry = manualByCell.get(key);
+            const manual = manualEntry === undefined
               ? undefined
-              : PLAY_HIGHLIGHT_COLORS[manualIndex % PLAY_HIGHLIGHT_COLORS.length];
+              : manualEntry.wrong
+              ? WRONG_HIGHLIGHT
+              : PLAY_HIGHLIGHT_COLORS[manualEntry.colorIndex % PLAY_HIGHLIGHT_COLORS.length];
 
             const backgroundColor = manual
               ? highlightColor && !isSecret
@@ -374,19 +439,37 @@ function App() {
               <h3 className="font-bold text-foreground">الكلمات المستخدمة:</h3>
             </div>
             <div className="flex flex-wrap gap-2">
-              {puzzle.usedWords.map((word, i) => (
-                <span
-                  key={i}
-                  className="px-3 py-1 border border-border rounded-full text-sm font-medium"
-                  style={{
-                    backgroundColor: gameState.showSolution
-                      ? HIGHLIGHT_COLORS[i % HIGHLIGHT_COLORS.length].replace(/[\d.]+\)$/, "0.35)")
-                      : undefined,
-                  }}
-                >
-                  {word}
-                </span>
-              ))}
+              {puzzle.usedWords.map((word, i) => {
+                const found = foundWords.includes(word);
+                return (
+                  <span
+                    key={i}
+                    className={`px-3 py-1 border rounded-full text-sm font-medium transition-colors ${
+                      found
+                        ? "border-emerald-500 bg-emerald-100 text-emerald-800"
+                        : "border-border"
+                    }`}
+                    style={{
+                      backgroundColor:
+                        found || !gameState.showSolution
+                          ? undefined
+                          : HIGHLIGHT_COLORS[i % HIGHLIGHT_COLORS.length].replace(/[\d.]+\)$/, "0.35)"),
+                    }}
+                    data-testid={`word-${i}`}
+                    data-found={found ? "true" : "false"}
+                  >
+                    <span
+                      style={{
+                        textDecoration: found ? "line-through" : "none",
+                        textDecorationThickness: "2px",
+                      }}
+                    >
+                      {word}
+                    </span>
+                    {found && <span className="mr-1 text-emerald-600">✓</span>}
+                  </span>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -396,6 +479,9 @@ function App() {
 
   const { title, hint, pageNumber } = gameState.formValues;
   const puzzle = gameState.puzzle;
+  const totalWords = puzzle ? puzzle.usedWords.length : 0;
+  const foundCount = puzzle ? foundWords.filter(word => puzzle.usedWords.includes(word)).length : 0;
+  const isSolved = totalWords > 0 && foundCount >= totalWords;
 
   const safeFilename = (prefix: string) =>
     `${prefix}-${title.trim().replace(/\s+/g, "-") || "لغز"}`;
@@ -583,6 +669,16 @@ function App() {
               </Alert>
             )}
 
+            {isSolved && (
+              <div
+                className="flex items-center justify-center gap-3 rounded-xl border-2 border-emerald-400 bg-emerald-50 px-4 py-3 text-emerald-800 font-bold animate-in fade-in zoom-in-95 duration-300"
+                data-testid="puzzle-solved"
+              >
+                <CheckCircle2 className="w-7 h-7 shrink-0" />
+                <span className="text-lg">تم الحل! ظللتي كل الكلمات ({toArabicNumeral(totalWords)} كلمة)</span>
+              </div>
+            )}
+
             <div className="border-2 border-border rounded-2xl overflow-hidden bg-white shadow-lg">
               {renderPrintableView()}
             </div>
@@ -592,6 +688,11 @@ function App() {
               <p className="text-sm text-muted-foreground text-center">
                 اسحب بإصبعك أو بالماوس من أول حرف لآخر حرف في الكلمة، والحروف هتتظلل كخط واحد وتفضل مظللة بعد ما ترفع إصبعك.
               </p>
+              {totalWords > 0 && (
+                <p className="text-sm font-semibold text-center text-primary" data-testid="found-counter">
+                  لقيتي {toArabicNumeral(foundCount)} من {toArabicNumeral(totalWords)} كلمة
+                </p>
+              )}
               <div className="flex flex-wrap justify-center gap-3">
                 <Button
                   variant="outline"
